@@ -134,9 +134,36 @@ def parse_single_database(db_path: str) -> Tuple[List[Dict], int]:
         print(f"解析数据库失败 {db_path}: {e}")
         return [], 0
 
-def sanitize_filename(filename: str) -> str:
-    """清理文件名中的非法字符"""
-    return re.sub(r'[<>:"/\\|?*]', '_', filename)
+def sanitize_filename(filename: str, max_length: int = 120) -> str:
+    """清理文件名中的非法字符，兼容 Windows 限制，并限制长度
+    - 移除/替换非法字符：<>:"/\\|?* 和控制字符(\x00-\x1F)
+    - 折叠所有空白字符(含换行/制表)为下划线
+    - 去除首尾空白与结尾的点/空格
+    - 避免保留字 (CON, PRN, AUX, NUL, COM1..9, LPT1..9)
+    - 限制最大长度，避免超过路径长度限制
+    """
+    if not isinstance(filename, str):
+        filename = str(filename)
+    # 替换非法字符与控制字符
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1F]', '_', filename)
+    # 折叠所有空白为下划线（包含空格、\t、\r、\n 等）
+    name = re.sub(r'\s+', '_', name).strip('_')
+    # 剪裁长度
+    if len(name) > max_length:
+        name = name[:max_length]
+    # 去除尾部的点或空格
+    name = name.rstrip('. ')
+    # 避免特殊名称和空名称
+    if not name:
+        name = '未命名'
+    reserved = {
+        'CON', 'PRN', 'AUX', 'NUL',
+        'COM1', 'COM2', 'COM3', 'COM4', 'COM5', 'COM6', 'COM7', 'COM8', 'COM9',
+        'LPT1', 'LPT2', 'LPT3', 'LPT4', 'LPT5', 'LPT6', 'LPT7', 'LPT8', 'LPT9'
+    }
+    if name.upper() in reserved or name in {'.', '..'}:
+        name = f'_{name}_'
+    return name
 
 
 def extract_message_text(message: Dict[str, Any]) -> str:
@@ -263,9 +290,21 @@ def generate_markdown_file(session: Dict[str, Any], output_dir: str) -> str:
     session_id = session['session_id']
     title = session['title']
     
-    # 生成文件名
-    filename = f"{workspace_id}_{session_id}.md"
-    filepath = os.path.join(output_dir, filename)
+    # 新增：为每个工作区创建独立文件夹
+    workspace_folder = os.path.join(output_dir, sanitize_filename(workspace_id))
+    os.makedirs(workspace_folder, exist_ok=True)
+    
+    # 按标题命名（不再使用 id），并确保文件名可用且不冲突
+    sanitized_title = sanitize_filename(title).strip() or '未命名会话'
+    filename = f"{sanitized_title}.md"
+    filepath = os.path.join(workspace_folder, filename)
+    if os.path.exists(filepath):
+        base = sanitized_title
+        idx = 1
+        while os.path.exists(filepath):
+            filename = f"{base}_{idx}.md"
+            filepath = os.path.join(workspace_folder, filename)
+            idx += 1
     
     # 生成Markdown内容
     content = f"""# Trae 聊天会话
